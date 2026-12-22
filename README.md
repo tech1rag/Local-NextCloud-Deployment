@@ -130,7 +130,7 @@ local-nextcloud-server/
 
 1. **Clone this repository:**
    ```bash
-   git clone [https://github.com/](https://github.com/)<your-username>/local-nextcloud-server.git
+   git clone [https://github.com/](https://github.com/)tech1rag/local-nextcloud-server.git
    cd local-nextcloud-server
    ```
 
