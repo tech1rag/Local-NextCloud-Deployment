@@ -1,12 +1,12 @@
-# Self-Hosted Local Private Cloud (Nextcloud + Docker Compose + Caddy)
+# Self-Hosted Local Private Cloud (Nextcloud + MariaDB + Nginx)
 
-A practical deployment guide and Infrastructure-as-Code (IaC) configuration for turning a repurposed Linux laptop into a private cloud storage server over a local Wi-Fi network (LAN), accessible via web browser and the Nextcloud mobile app over HTTPS.
+A practical deployment write-up and Infrastructure-as-Code (IaC) configuration for turning a repurposed Linux laptop into a self-hosted private cloud over a local Wi-Fi network (LAN), accessible via web browser and the Nextcloud mobile app over HTTPS.
 
 ---
 
 ## Architecture
 
-All devices communicate strictly over the local Wi-Fi network. Caddy acts as a reverse proxy terminating local HTTPS traffic using an auto-generated internal TLS certificate, forwarding requests to the Nextcloud container backed by MariaDB.
+All devices communicate over the local Wi-Fi network. **Nginx** acts as a reverse proxy terminating local HTTPS traffic using a self-signed OpenSSL certificate (and redirecting HTTP to HTTPS), forwarding requests internally to the **Nextcloud** container backed by **MariaDB**.
 
 ```text
 ┌───────────────────────────┐         ┌───────────────────────────┐
@@ -23,24 +23,24 @@ All devices communicate strictly over the local Wi-Fi network. Caddy acts as a r
                                  │
                                  ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                Linux Laptop Server (192.168.1.50)                     │
-│                                                                       │
+│                Linux Laptop Server (192.168.1.50)               │
+│                                                                 │
 │  ┌───────────────────────────────────────────────────────────┐  │
-│  │                     Docker Engine                               │  │
-│  │                                                                 │  │
-│  │   ┌────────────────┐   HTTP:80   ┌───────────────────┐      │   │
-│  │   │  Caddy Proxy   ├────────────►│   Nextcloud App     │      │   │ 
-│  │   │ (tls internal) │             │  (nextcloud-app)     │      │   │
-│  │   └────────────────┘             └─────────┬─────────┘      │   │
-│  │                                            │ TCP:3306           │  │
-│  │                                            ▼                    │  │
-│  │                                  ┌───────────────────┐        │  │
-│  │                                  │   MariaDB 10.11     │        │  │
-│  │                                  │  (nextcloud-db)     │        │  │
-│  │                                  └───────────────────┘        │  │
-│  └───────────────────────────────────────────────────────────┘   │
-│               │                               │                       │
-│     [nextcloud_data vol]                [db_data vol]                 │
+│  │                     Docker Engine                         │  │
+│  │                                                           │  │
+│  │   ┌────────────────┐   HTTP:80   ┌───────────────────┐    │  │
+│  │   │  Nginx Proxy   ├────────────►│   Nextcloud App   │    │  │
+│  │   │ (SSL/OpenSSL)  │             │  (nextcloud-app)  │    │  │
+│  │   └────────────────┘             └─────────┬─────────┘    │  │
+│  │                                            │ TCP:3306     │  │
+│  │                                            ▼              │  │
+│  │                                  ┌───────────────────┐    │  │
+│  │                                  │   MariaDB 10.11   │    │  │
+│  │                                  │  (nextcloud-db)   │    │  │
+│  │                                  └───────────────────┘    │  │
+│  └───────────────────────────────────────────────────────────┘  │
+│               │                               │                 │
+│     [nextcloud_data vol]                [db_data vol]           │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -50,9 +50,23 @@ All devices communicate strictly over the local Wi-Fi network. Caddy acts as a r
 * **Host OS:** Ubuntu / Debian Linux
 * **Remote Administration:** OpenSSH
 * **Containerization:** Docker & Docker Compose
-* **Cloud Platform:** Nextcloud (Apache)
+* **Cloud Application:** Nextcloud (Apache)
 * **Database:** MariaDB 10.11
-* **Reverse Proxy & TLS:** Caddy (`tls internal` for local HTTPS)
+* **Reverse Proxy & TLS:** Nginx (`nginx:alpine`) + OpenSSL self-signed certificates
+
+---
+
+## Repository Structure
+
+```text
+local-nextcloud-server/
+├── .gitignore          # Excludes .env secrets and private SSL keys
+├── .env.example        # Environment variable template
+├── docker-compose.yml  # Multi-container stack (Nextcloud, MariaDB, Nginx)
+├── nginx.conf          # Reverse proxy, HTTPS redirect, and 10GB upload limit
+├── screenshots/        # Deployment verification screenshots
+└── README.md           # Full setup and operations write-up
+```
 
 ---
 
@@ -67,14 +81,14 @@ All devices communicate strictly over the local Wi-Fi network. Caddy acts as a r
    sudo systemctl enable --now ssh
    ```
 
-2. **Check SSH status and get the laptop's Local IP:**
+2. **Verify SSH and find the laptop's Local IP:**
    ```bash
    sudo systemctl status ssh
    hostname -I
    ```
-   *(Note the local IP address, e.g., `192.168.1.50`. Reserve this IP in your Wi-Fi router's DHCP settings so it doesn't change after reboots.)*
+   *(Note the local IP, e.g., `192.168.1.50`. Reserve this IP in your router's DHCP settings so it stays static across reboots.)*
 
-3. **Optional — Keep server awake when laptop lid is closed:**
+3. **Keep the server running when the laptop lid is closed (Optional):**
    ```bash
    sudo nano /etc/systemd/logind.conf
    ```
@@ -92,15 +106,15 @@ All devices communicate strictly over the local Wi-Fi network. Caddy acts as a r
 
 ### Phase 2: Remote Access & Docker Installation (Run via SSH)
 
-1. **Connect to the server laptop from your main machine:**
+1. **SSH into the server laptop from your admin machine:**
    ```bash
    ssh <username>@192.168.1.50
    ```
 
-2. **Install Docker and Docker Compose:**
+2. **Install Docker, Docker Compose, Git, and OpenSSL:**
    ```bash
    sudo apt update
-   sudo apt install docker.io docker-compose-v2 git -y
+   sudo apt install docker.io docker-compose-v2 git openssl -y
    sudo systemctl enable --now docker
    ```
 
@@ -112,7 +126,7 @@ All devices communicate strictly over the local Wi-Fi network. Caddy acts as a r
 
 ---
 
-### Phase 3: Deploy the Nextcloud Stack
+### Phase 3: Configure & Deploy the Stack
 
 1. **Clone this repository:**
    ```bash
@@ -120,69 +134,90 @@ All devices communicate strictly over the local Wi-Fi network. Caddy acts as a r
    cd local-nextcloud-server
    ```
 
-2. **Configure environment variables:**
+2. **Create and configure your `.env` file:**
    ```bash
    cp .env.example .env
    nano .env
    ```
-   Update `SERVER_IP` with your server's actual local IP and set strong database passwords.
+   Set `SERVER_IP` to your server's actual local IP and replace the placeholder database passwords.
 
-3. **Launch the containers:**
+3. **Generate a local self-signed SSL certificate for Nginx:**
+   *(Replace `192.168.1.50` with your server's local IP in both flags below.)*
+   ```bash
+   mkdir -p certs
+   openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+     -keyout certs/nextcloud.key \
+     -out certs/nextcloud.crt \
+     -subj "/CN=192.168.1.50" \
+     -addext "subjectAltName=IP:192.168.1.50"
+   ```
+
+4. **Start the containers:**
    ```bash
    docker compose up -d
    ```
 
-4. **Verify all three containers are running:**
+5. **Verify all services are healthy:**
    ```bash
    docker compose ps
    ```
 
 ---
 
-### Phase 4: Initialization & Mobile App Setup
+### Phase 4: Initialization & Mobile App Connection
 
 1. **Web Initialization:**
-   * On any device connected to the same Wi-Fi, open a browser and navigate to `https://<SERVER_IP>`.
-   * Bypass the browser warning for the self-signed certificate (**Advanced -> Proceed**).
-   * Create the Nextcloud Admin username and password and finish the setup.
+   * On any device on the same Wi-Fi, open a browser and go to `https://<SERVER_IP>`.
+   * Bypass the self-signed certificate warning (**Advanced → Proceed**).
+   * Create your Nextcloud Admin username and password to complete initialization.
 
 2. **Connect the Nextcloud Mobile App:**
-   * Ensure the phone is connected to the **same local Wi-Fi network**.
+   * Connect your phone to the **same local Wi-Fi network**.
    * Install the official **Nextcloud** app (Android / iOS).
-   * Tap **Log In** and enter the server address:
+   * Tap **Log In** and enter:
      ```text
      https://<SERVER_IP>
      ```
-   * When prompted about the untrusted/self-signed SSL certificate, accept/trust it to establish the encrypted local connection.
-   * Sign in with your Nextcloud credentials and optionally enable **Auto Upload** in app settings for automatic photo/video backups.
+   * Accept/trust the self-signed SSL certificate when prompted.
+   * Sign in and optionally enable **Auto Upload** in app settings for automatic local photo/video backups.
 
 ---
 
-## Operations & Troubleshooting Commands
+## Verification
 
-* **View live logs for all services (or a specific container):**
+* **Running Containers (`docker compose ps`):**
+  ![Docker Compose Status](screenshots/docker-ps.png)
+
+* **Nextcloud Dashboard over Local HTTPS:**
+  ![Nextcloud HTTPS Dashboard](screenshots/nextcloud-ui.png)
+
+---
+
+## Operations & Troubleshooting
+
+* **Stream live logs (all services or Nginx specifically):**
   ```bash
   docker compose logs -f
-  docker compose logs -f caddy
+  docker compose logs -f nginx
   ```
 
-* **Restart the stack after editing `.env` or `Caddyfile`:**
+* **Reload after editing `.env` or `nginx.conf`:**
   ```bash
   docker compose down
   docker compose up -d
   ```
 
-* **Check disk usage of Docker volumes:**
+* **Check Docker volume disk usage:**
   ```bash
   docker system df -v
   ```
 
-* **Manually add another trusted IP/domain to Nextcloud if your LAN IP changes:**
+* **Add a new trusted IP if your LAN IP changes:**
   ```bash
   docker exec -u www-data nextcloud-app php occ config:system:set trusted_domains 1 --value=192.168.1.55
   ```
 
-* **Stop and remove containers (preserves stored files in volumes):**
+* **Stop containers without deleting stored files:**
   ```bash
   docker compose down
   ```
